@@ -811,6 +811,16 @@ static void ToggleLights(HWND hWnd) {
     SetEvent(g_hEngineEvent);
     if (g_hRazerEvent) SetEvent(g_hRazerEvent);
 
+    // Both toggle entry points run on the UI thread. Persist just this state so
+    // an open Settings draft cannot be saved as a side effect of the toggle.
+    if (!WritePrivateProfileStringW(L"Global", L"LightsEnabled", enabled ? L"1" : L"0", INI_FILE)) {
+        char message[192];
+        snprintf(message, sizeof(message),
+            "[Config] Could not persist lights state=%s (Win32 %lu)",
+            enabled ? "ON" : "OFF", GetLastError());
+        Log(message);
+    }
+
     // UI Notification
     ShowNotification(hWnd, L"MysticFight", enabled ? T(STR_NOTIF_LIGHTS_ON) : T(STR_NOTIF_LIGHTS_OFF));
 
@@ -7428,6 +7438,10 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             Log(versionMsg);
 
             bool isFirstRun = (GetFileAttributesW(INI_FILE) == INVALID_FILE_ATTRIBUTES);
+            // Restore once, before workers start. LoadSettings also runs when
+            // opening the dialog and must not overwrite live lighting requests.
+            g_LedsEnabled = GetPrivateProfileIntW(L"Global", L"LightsEnabled", 1, INI_FILE) != 0;
+            Log(g_LedsEnabled ? "[LED] Startup state=ON" : "[LED] Startup state=OFF");
             LoadSettings();
             {
                 std::lock_guard<std::recursive_mutex> lock(g_cfgMutex);
@@ -7449,7 +7463,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
 
             // Tray Icon Setup
             NOTIFYICONDATAW nid = { sizeof(NOTIFYICONDATAW), hWnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAYICON };
-            nid.hIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_ICON1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+            nid.hIcon = g_LedsEnabled ? g_hIconColor : g_hIconGray;
             swprintf_s(nid.szTip, L"MysticFight %ls - %ls", APP_VERSION, T(STR_STATUS_INITIALIZING));
             Shell_NotifyIconW(NIM_ADD, &nid);
 
