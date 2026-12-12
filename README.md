@@ -35,6 +35,7 @@ Fortunately, while Mystic Light "client" is a mess, people who programmed the **
 ### Timing and idle behaviour
 
 * The global lights ON/OFF state is saved immediately when toggled from the tray or a hotkey and restored on the next launch. Existing configurations without a saved state start with the lights enabled.
+* Advanced settings enable a startup update check by default. **Check now** checks the latest stable GitHub release on demand. **Update and restart** downloads the official executable, verifies its published SHA-256 digest and size, saves settings and closes MysticFight for the normal device hand-off. A separate helper replaces the executable and restarts it with the original working directory, preserving the existing configuration. A backup allows recovery if installation or restart fails.
 * With the lights enabled, LibreHardwareMonitor is still sampled at the configured 250, 500 (default), or 1000 ms interval. With the lights globally disabled, the existing low-power interval is 5 seconds.
 * One `/data.json` download and one JSON parse serve every sensor required by the active profile during each polling cycle. Assigning different sensors to MSI and multiple Razer devices does not multiply HTTP requests.
 * The configured 15, 20, or 25 FPS is the maximum colour-transition cadence (approximately 66, 50, or 40 ms per step), not a continuous device-write rate. Smoothing continues at that cadence until the visible RGB reaches its target.

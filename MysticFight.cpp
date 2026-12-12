@@ -11,6 +11,7 @@
 
 #include "resource.h" // Ensure this exists in your project
 #include "RazerOrnataController.h"
+#include "AppUpdater.h"
 
  // -----------------------------------------------------------------------------
  // STANDARD LIBRARY INCLUDES
@@ -89,6 +90,9 @@ processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define WM_APP_LETSDANCE        (WM_APP + 2)   // show the startup notification
 #define WM_APP_HWREADY          (WM_APP + 4)   // hardware snapshot (re)built; refresh an open dialog
 #define WM_APP_RAZERREADY       (WM_APP + 5)   // read-only Razer HID detection changed
+#define WM_APP_UPDATE_RESULT    (WM_APP + 6)
+#define WM_APP_SHOW_UPDATES     (WM_APP + 7)
+#define WM_APP_INSTALL_UPDATE   (WM_APP + 8)
 #define ID_TRAY_EXIT            1001
 #define ID_TRAY_CONFIG          2001
 #define ID_TRAY_LOG             3001
@@ -99,7 +103,7 @@ processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define ID_TRAY_PROFILE_START   5000 
 
 // Application Metadata
-const wchar_t* APP_VERSION = L"v3.31";
+const wchar_t* APP_VERSION = L"v3.32";
 const wchar_t* LOG_FILENAME = L"debug.log";
 const wchar_t* INI_FILE = L".\\config.ini";
 const wchar_t* TASK_NAME = L"MysticFight";
@@ -213,6 +217,10 @@ enum StrId {
     STR_ABOUT_BY, STR_ABOUT_DESC, STR_ABOUT_GITHUB, STR_ABOUT_CLOSE,
     // Default (factory) profile label, e.g. "Profile 3" / "Perfil 3" (%d = number)
     STR_DEFAULT_PROFILE,
+    STR_CHECK_UPDATE_STARTUP, STR_CHECK_UPDATE_NOW, STR_INSTALL_UPDATE,
+    STR_UPDATE_IDLE, STR_UPDATE_CHECKING, STR_UPDATE_CURRENT, STR_UPDATE_AVAILABLE,
+    STR_UPDATE_DOWNLOADING, STR_UPDATE_READY, STR_UPDATE_ERROR,
+    STR_UPDATE_NOTICE, STR_UPDATE_RESTART,
     STR_COUNT
 };
 
@@ -231,7 +239,7 @@ static constexpr const wchar_t* const TR[LANG_COUNT][STR_COUNT] = {
         L"Shared Thermal Engine", L"Controllers", L"Sensor Update:", L"MSI device", L"FPS:", L"Smoothing:",
         L"On release:", L"Lights off", L"Spectrum Cycling",
         L"Data Sources", L"LibreHardwareMonitor",
-        L"Language", L"Language:",
+        L"General", L"Language:",
         L"Global Hotkeys Configuration", L"Toggle ON/OFF:", L"Activate Profile %d:", L"Reset Hotkeys",
         L"CAPTURE MODE ACTIVE",
         L"Run on Windows startup", L"Show notifications", L"Save", L"Cancel",
@@ -248,6 +256,11 @@ static constexpr const wchar_t* const TR[LANG_COUNT][STR_COUNT] = {
         L"Restarting MSI Service...", L"Connecting to SDK...", L"Initializing...", L"MSI unavailable (retrying)",
         L"By tonikelope", L"Temperature-driven RGB for MSI and supported Razer devices", L"Visit GitHub Project", L"Close",
         L"Profile %d",
+        L"Check for updates at startup", L"Check now", L"Update and restart",
+        L"Not checked", L"Checking...", L"Up to date", L"Available: %ls",
+        L"Downloading...", L"Ready to install", L"Update check failed",
+        L"MysticFight %ls is available. Open Settings to update?",
+        L"The update is verified and ready. Save settings, install and restart MysticFight now?",
     },
     // ---- Spanish (LANG_ES) ----
     {
@@ -262,7 +275,7 @@ static constexpr const wchar_t* const TR[LANG_COUNT][STR_COUNT] = {
         L"Motor térmico compartido", L"Controladoras", L"Actualización sensor:", L"Dispositivo MSI", L"FPS:", L"Suavizado:",
         L"Al liberar:", L"Apagar luces", L"Spectrum Cycling",
         L"Orígenes de datos", L"LibreHardwareMonitor",
-        L"Idioma", L"Idioma:",
+        L"General", L"Idioma:",
         L"Configuración de atajos globales", L"Activar/Desactivar:", L"Activar perfil %d:", L"Restaurar atajos",
         L"MODO CAPTURA ACTIVADO",
         L"Ejecutar al inicio de Windows", L"Mostrar notificaciones", L"Guardar", L"Cancelar",
@@ -279,6 +292,11 @@ static constexpr const wchar_t* const TR[LANG_COUNT][STR_COUNT] = {
         L"Reiniciando servicio MSI...", L"Conectando al SDK...", L"Inicializando...", L"MSI no disponible (reintentando)",
         L"Por tonikelope", L"RGB por temperatura para MSI y dispositivos Razer compatibles", L"Visitar proyecto en GitHub", L"Cerrar",
         L"Perfil %d",
+        L"Comprobar actualizaciones al iniciar", L"Comprobar ahora", L"Actualizar y reiniciar",
+        L"Sin comprobar", L"Comprobando...", L"Estás al día", L"Disponible: %ls",
+        L"Descargando...", L"Lista para instalar", L"Error al comprobar",
+        L"Hay una nueva versión de MysticFight, %ls. ¿Abrir Ajustes para actualizar?",
+        L"La actualización está verificada y lista. ¿Guardar ajustes, instalar y reiniciar MysticFight ahora?",
     },
 };
 static_assert(TR[LANG_EN][STR_COUNT - 1] != nullptr &&
@@ -376,6 +394,7 @@ struct RazerDeviceSettings {
 };
 
 struct GlobalConfig {
+    bool checkForUpdates = true;
     std::vector<Config> profiles = std::vector<Config>(DEFAULT_PROFILE_COUNT);
     int activeProfileIndex = 0;
     AppHotkeys hotkeys = {};
@@ -1631,6 +1650,7 @@ static void SaveSettings() {
     std::lock_guard<std::recursive_mutex> lock(g_cfgMutex);
 
     SaveProfiles(g_Global);
+    WritePrivateProfileStringW(L"Global", L"CheckForUpdates", g_Global.checkForUpdates ? L"1" : L"0", INI_FILE);
     WritePrivateProfileStringW(L"Global", L"Notifications", g_NotificationsEnabled ? L"1" : L"0", INI_FILE);
     WritePrivateProfileStringW(L"Global", L"Language", std::to_wstring(g_Language.load()).c_str(), INI_FILE);
     WritePrivateProfileStringW(L"Global", L"LibreHardwareMonitorUrl", g_Global.lhmServerUrl, INI_FILE);
@@ -1788,6 +1808,7 @@ static void LoadSettings() {
     }
 
     g_NotificationsEnabled = GetPrivateProfileIntW(L"Global", L"Notifications", 1, INI_FILE) != 0;
+    g_Global.checkForUpdates = GetPrivateProfileIntW(L"Global", L"CheckForUpdates", 1, INI_FILE) != 0;
 
     int lang = GetPrivateProfileIntW(L"Global", L"Language", DEF_LANGUAGE, INI_FILE);
     if (lang < 0 || lang >= LANG_COUNT) lang = DEF_LANGUAGE;
@@ -2686,6 +2707,115 @@ static void LoadProfileToUI(HWND hDlg, int profileIndex, int tempActiveIndex) {
 /**
  * Loads the global advanced settings + language into the Advanced tab controls
  */
+enum class UpdatePhase { Idle, Checking, Current, Available, Downloading, Ready, Error };
+struct UpdateState {
+    UpdatePhase phase = UpdatePhase::Idle;
+    AppUpdater::CheckResult check;
+    AppUpdater::PreparedUpdate prepared;
+    std::wstring error;
+};
+static std::mutex g_updateMutex;
+static UpdateState g_updateState;
+static std::thread g_updateThread;
+static bool g_showUpdateSettings = false;
+static bool g_updateRestartOnSave = false;
+static bool g_updateHelperLaunched = false;
+
+static UpdateState CurrentUpdateState() {
+    std::lock_guard<std::mutex> lock(g_updateMutex);
+    return g_updateState;
+}
+
+static void RefreshUpdateControls(HWND hDlg) {
+    const UpdateState state = CurrentUpdateState();
+    const bool busy = state.phase == UpdatePhase::Checking || state.phase == UpdatePhase::Downloading;
+    EnableWindow(GetDlgItem(hDlg, IDC_BTN_CHECK_UPDATE), !busy);
+    EnableWindow(GetDlgItem(hDlg, IDC_BTN_INSTALL_UPDATE),
+        state.phase == UpdatePhase::Available || state.phase == UpdatePhase::Ready);
+    const StrId status[] = { STR_UPDATE_IDLE, STR_UPDATE_CHECKING, STR_UPDATE_CURRENT,
+        STR_UPDATE_AVAILABLE, STR_UPDATE_DOWNLOADING, STR_UPDATE_READY, STR_UPDATE_ERROR };
+    wchar_t text[160]{};
+    swprintf_s(text, T(status[static_cast<int>(state.phase)]), state.check.release.version.c_str());
+    SetDlgItemTextW(hDlg, IDC_LBL_UPDATE_STATUS, text);
+}
+
+static void StartUpdateCheck(HWND hWnd, bool automatic) {
+    const UpdateState previous = CurrentUpdateState();
+    if (previous.phase == UpdatePhase::Checking || previous.phase == UpdatePhase::Downloading) return;
+    if (g_updateThread.joinable()) g_updateThread.join();
+    AppUpdater::Discard(previous.prepared);
+    {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        g_updateState = {};
+        g_updateState.phase = UpdatePhase::Checking;
+    }
+    if (g_hSettingsDlg) RefreshUpdateControls(g_hSettingsDlg);
+    try { g_updateThread = std::thread([hWnd, automatic]() {
+        AppUpdater::CheckResult check = AppUpdater::CheckLatest(APP_VERSION, g_Running);
+        {
+            std::lock_guard<std::mutex> lock(g_updateMutex);
+            g_updateState.check = std::move(check);
+            g_updateState.phase = !g_updateState.check.error.empty() ? UpdatePhase::Error
+                : g_updateState.check.newer ? UpdatePhase::Available : UpdatePhase::Current;
+        }
+        if (g_Running) PostMessageW(hWnd, WM_APP_UPDATE_RESULT, automatic, 0);
+    }); }
+    catch (const std::exception&) {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        g_updateState.phase = UpdatePhase::Error;
+        g_updateState.error = L"Could not start the update check.";
+        PostMessageW(hWnd, WM_APP_UPDATE_RESULT, automatic, 0);
+    }
+}
+
+static void StartUpdateDownload(HWND hWnd) {
+    const UpdateState state = CurrentUpdateState();
+    if (state.phase != UpdatePhase::Available) return;
+    if (g_updateThread.joinable()) g_updateThread.join();
+    wchar_t executable[MAX_PATH]{}, directory[MAX_PATH]{};
+    const DWORD exeLength = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    const DWORD directoryLength = GetCurrentDirectoryW(MAX_PATH, directory);
+    if (!exeLength || exeLength >= MAX_PATH || !directoryLength || directoryLength >= MAX_PATH) {
+        MessageBoxW(g_hSettingsDlg, T(STR_UPDATE_ERROR), L"MysticFight", MB_OK | MB_ICONERROR);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        g_updateState.phase = UpdatePhase::Downloading;
+    }
+    if (g_hSettingsDlg) RefreshUpdateControls(g_hSettingsDlg);
+    try { g_updateThread = std::thread([hWnd, release = state.check.release,
+        target = std::wstring(executable), working = std::wstring(directory)]() {
+        std::wstring error;
+        AppUpdater::PreparedUpdate prepared = AppUpdater::Prepare(release, target, working, g_Running, error);
+        {
+            std::lock_guard<std::mutex> lock(g_updateMutex);
+            g_updateState.prepared = std::move(prepared);
+            g_updateState.error = std::move(error);
+            g_updateState.phase = g_updateState.prepared.directory.empty() ? UpdatePhase::Error : UpdatePhase::Ready;
+        }
+        if (g_Running) PostMessageW(hWnd, WM_APP_UPDATE_RESULT, FALSE, 0);
+    }); }
+    catch (const std::exception&) {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        g_updateState.phase = UpdatePhase::Error;
+        g_updateState.error = L"Could not start the update download.";
+        PostMessageW(hWnd, WM_APP_UPDATE_RESULT, FALSE, 0);
+    }
+}
+
+static void RequestUpdateRestart(HWND hWnd) {
+    if (CurrentUpdateState().phase != UpdatePhase::Ready) return;
+    if (MessageBoxW(g_hSettingsDlg ? g_hSettingsDlg : hWnd, T(STR_UPDATE_RESTART), L"MysticFight",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    if (g_hSettingsDlg) {
+        g_updateRestartOnSave = true;
+        SendMessageW(g_hSettingsDlg, WM_COMMAND, IDOK, 0);
+        g_updateRestartOnSave = false;
+    }
+    else PostMessageW(hWnd, WM_APP_INSTALL_UPDATE, 0, 0);
+}
+
 static void LoadGlobalAdvancedToUI(HWND hDlg) {
     auto SetComboByVal = [&](int id, int val, std::vector<int> mapping) {
         HWND hC = GetDlgItem(hDlg, id);
@@ -2705,6 +2835,8 @@ static void LoadGlobalAdvancedToUI(HWND hDlg) {
     else SendMessage(hSmooth, CB_SETCURSEL, 2, 0);
 
     SetDlgItemTextW(hDlg, IDC_EDIT_LHM_SERVER, g_Global.lhmServerUrl);
+    CheckDlgButton(hDlg, IDC_CHK_UPDATE_STARTUP, g_Global.checkForUpdates ? BST_CHECKED : BST_UNCHECKED);
+    RefreshUpdateControls(hDlg);
     SendMessage(GetDlgItem(hDlg, IDC_COMBO_LANGUAGE), CB_SETCURSEL, g_Language.load(), 0);
     PopulateAdvancedRazerDevices(hDlg);
     UpdateAdvancedMsiDeviceLabel(hDlg);
@@ -2716,6 +2848,7 @@ static void LoadGlobalAdvancedToUI(HWND hDlg) {
  */
 static void SaveGlobalAdvancedFromUI(HWND hDlg) {
     std::lock_guard<std::recursive_mutex> lock(g_cfgMutex);
+    g_Global.checkForUpdates = IsDlgButtonChecked(hDlg, IDC_CHK_UPDATE_STARTUP) == BST_CHECKED;
 
     SaveAdvancedRazerDeviceSettings(hDlg);
 
@@ -4089,7 +4222,8 @@ static void ShowSettingsLayer(HWND hDlg, DlgLayer layer) {
         IDC_LBL_ADV_MSI_RELEASE, IDC_COMBO_MSI_RELEASE,
         IDC_LBL_ADV_RAZER_RELEASE, IDC_COMBO_RAZER_RELEASE,
         IDC_BTN_RESET_ADVANCED, IDC_GRP_DATA_SOURCES, IDC_LBL_LHM_SERVER, IDC_EDIT_LHM_SERVER,
-        IDC_GRP_LANGUAGE, IDC_LBL_LANGUAGE, IDC_COMBO_LANGUAGE
+        IDC_GRP_LANGUAGE, IDC_LBL_LANGUAGE, IDC_COMBO_LANGUAGE,
+        IDC_CHK_UPDATE_STARTUP, IDC_BTN_CHECK_UPDATE, IDC_BTN_INSTALL_UPDATE, IDC_LBL_UPDATE_STATUS
     };
 
     const bool showShortcuts = layer == LAYER_SHORTCUTS;
@@ -4182,6 +4316,10 @@ static void ApplyDialogTranslations(HWND hDlg) {
     SetDlgItemTextW(hDlg, IDC_LBL_LHM_SERVER, T(STR_LBL_LHM_SERVER));
     SetDlgItemTextW(hDlg, IDC_GRP_LANGUAGE, T(STR_GRP_LANGUAGE));
     SetDlgItemTextW(hDlg, IDC_LBL_LANGUAGE, T(STR_LBL_LANGUAGE));
+    SetDlgItemTextW(hDlg, IDC_CHK_UPDATE_STARTUP, T(STR_CHECK_UPDATE_STARTUP));
+    SetDlgItemTextW(hDlg, IDC_BTN_CHECK_UPDATE, T(STR_CHECK_UPDATE_NOW));
+    SetDlgItemTextW(hDlg, IDC_BTN_INSTALL_UPDATE, T(STR_INSTALL_UPDATE));
+    RefreshUpdateControls(hDlg);
 
     // Shortcuts layer
     SetDlgItemTextW(hDlg, IDC_GRP_SHORTCUTS, T(STR_GRP_SHORTCUTS));
@@ -4435,7 +4573,8 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
         LoadGlobalAdvancedToUI(hDlg);
         s_langSnapshot = g_Language.load();
 
-        s_currentTab = s_tempActiveIndex;
+        s_currentTab = g_showUpdateSettings ? AdvancedTabIndex() : s_tempActiveIndex;
+        g_showUpdateSettings = false;
         SelectSettingsTab(hDlg, s_currentTab);
 
         ShowSettingsLayer(hDlg, LayerForTab(s_currentTab));
@@ -4455,6 +4594,19 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
 
         return (INT_PTR)TRUE;
     }
+
+    case WM_APP_SHOW_UPDATES:
+        if (IsProfileIndex(s_currentTab)) SaveUIToProfile(hDlg, s_currentTab);
+        else if (s_currentTab == ShortcutsTabIndex()) {
+            if (!ValidateHotkeys(hDlg)) return TRUE;
+            SaveHotkeysFromUI(hDlg);
+        }
+        s_currentTab = AdvancedTabIndex();
+        SelectSettingsTab(hDlg, s_currentTab);
+        ShowSettingsLayer(hDlg, LAYER_ADVANCED);
+        UpdateDeleteProfileButton(hDlg, s_currentTab);
+        RefreshUpdateControls(hDlg);
+        return TRUE;
 
     case WM_NOTIFY: {
         LPNMHDR pnm = (LPNMHDR)lParam;
@@ -4627,6 +4779,16 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
     case WM_COMMAND: {
         int id = LOWORD(wParam);
         int code = HIWORD(wParam);
+
+        if (id == IDC_BTN_CHECK_UPDATE && code == BN_CLICKED) {
+            StartUpdateCheck(GetParent(hDlg), false);
+            return TRUE;
+        }
+        if (id == IDC_BTN_INSTALL_UPDATE && code == BN_CLICKED) {
+            if (CurrentUpdateState().phase == UpdatePhase::Ready) RequestUpdateRestart(GetParent(hDlg));
+            else StartUpdateDownload(GetParent(hDlg));
+            return TRUE;
+        }
 
         HWND commandControl = reinterpret_cast<HWND>(lParam);
         if (code == EN_CHANGE && commandControl &&
@@ -4812,6 +4974,7 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
             }
             NotifyRuntimeConfigChanges(runtimeChanges,
                 "runtime changes saved", runtimeVersion);
+            if (g_updateRestartOnSave) PostMessageW(GetParent(hDlg), WM_APP_INSTALL_UPDATE, 0, 0);
             EndDialog(hDlg, IDOK);
             return TRUE;
         }
@@ -4852,6 +5015,7 @@ INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM 
         }
 
         if (id == IDC_BTN_RESET_ADVANCED) {
+            CheckDlgButton(hDlg, IDC_CHK_UPDATE_STARTUP, BST_CHECKED);
             SendMessage(GetDlgItem(hDlg, IDC_COMBO_SENSOR_UPDATE), CB_SETCURSEL, 1, 0);
             SendMessage(GetDlgItem(hDlg, IDC_COMBO_LED_FPS), CB_SETCURSEL, 0, 0);
             SendMessage(GetDlgItem(hDlg, IDC_COMBO_RAZER_FPS), CB_SETCURSEL, 0, 0);
@@ -5175,7 +5339,11 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
         if (LOWORD(wParam) == ID_TRAY_CONFIG) {
             if (g_SettingsOpen) {
                 HWND hExisting = FindWindowW(L"#32770", L"MysticFight Settings - by tonikelope");
-                if (hExisting) SetForegroundWindow(hExisting);
+                if (hExisting) {
+                    if (g_showUpdateSettings) SendMessageW(hExisting, WM_APP_SHOW_UPDATES, 0, 0);
+                    SetForegroundWindow(hExisting);
+                }
+                g_showUpdateSettings = false;
                 break;
             }
             g_SettingsOpen = true;
@@ -5194,6 +5362,52 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
             g_AboutOpen = false;
         }
         break;
+
+    case WM_APP_UPDATE_RESULT: {
+        const UpdateState state = CurrentUpdateState();
+        if (g_hSettingsDlg) RefreshUpdateControls(g_hSettingsDlg);
+        if (state.phase == UpdatePhase::Error) {
+            const std::wstring error = state.error.empty() ? state.check.error : state.error;
+            char message[512]{};
+            snprintf(message, sizeof(message), "[Update] %ls", error.c_str());
+            Log(message);
+            if (!wParam) MessageBoxW(g_hSettingsDlg ? g_hSettingsDlg : hWnd,
+                error.c_str(), L"MysticFight", MB_OK | MB_ICONWARNING);
+        }
+        else if (state.phase == UpdatePhase::Available && wParam) {
+            bool enabled;
+            {
+                std::lock_guard<std::recursive_mutex> lock(g_cfgMutex);
+                enabled = g_RuntimeGlobal.checkForUpdates;
+            }
+            if (enabled) {
+                wchar_t message[256]{};
+                swprintf_s(message, T(STR_UPDATE_NOTICE), state.check.release.version.c_str());
+                if (MessageBoxW(g_hSettingsDlg ? g_hSettingsDlg : hWnd, message, L"MysticFight",
+                    MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                    g_showUpdateSettings = true;
+                    PostMessageW(hWnd, WM_COMMAND, ID_TRAY_CONFIG, 0);
+                }
+            }
+        }
+        else if (state.phase == UpdatePhase::Ready) RequestUpdateRestart(hWnd);
+        return 0;
+    }
+
+    case WM_APP_INSTALL_UPDATE: {
+        const UpdateState state = CurrentUpdateState();
+        if (state.phase != UpdatePhase::Ready || g_updateHelperLaunched) return 0;
+        std::wstring error;
+        if (!AppUpdater::Launch(state.prepared, error)) {
+            MessageBoxW(hWnd, error.c_str(), L"MysticFight", MB_OK | MB_ICONERROR);
+            return 0;
+        }
+        g_updateHelperLaunched = true;
+        Log("[Update] Verified update helper started; closing for installation and restart.");
+        g_Running = false;
+        PostQuitMessage(0);
+        return 0;
+    }
 
     // ---- Messages posted by the LED engine thread (executed here, on the UI thread) ----
     case WM_APP_STATUS:
@@ -7493,6 +7707,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
             }
 
             RegisterAppHotkeys(hWnd);
+            if (g_RuntimeGlobal.checkForUpdates) StartUpdateCheck(hWnd, true);
 
             // ================================================================
             // UI MESSAGE LOOP (blocking; 0% CPU when idle)
@@ -7541,6 +7756,13 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
     if (rThread.joinable()) {
         if (WaitForSingleObject(rThread.native_handle(), 2000) == WAIT_OBJECT_0) rThread.join();
         else cleanStop = false;
+    }
+    if (g_updateThread.joinable()) {
+        if (WaitForSingleObject(g_updateThread.native_handle(), 1000) == WAIT_OBJECT_0) g_updateThread.join();
+        else cleanStop = false;
+    }
+    if (!g_updateHelperLaunched && !g_updateThread.joinable()) {
+        AppUpdater::Discard(CurrentUpdateState().prepared);
     }
 
     // UI-side cleanup (tray icon, hotkeys, single-instance mutex, COM). The SDK

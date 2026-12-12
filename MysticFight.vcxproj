@@ -138,10 +138,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="MysticFight.cpp" />
+    <ClCompile Include="AppUpdater.cpp" />
     <ClCompile Include="RazerOrnataController.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="MysticFight.h" />
+    <ClInclude Include="AppUpdater.h" />
     <ClInclude Include="RazerOrnataController.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

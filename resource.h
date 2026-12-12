@@ -59,6 +59,10 @@
 #define IDC_CHK_USE_GENERAL_THERMAL     2124
 #define IDC_BTN_DELETE_PROFILE          2125
 #define IDC_TAB_SETTINGS_ACTIONS        2126
+#define IDC_CHK_UPDATE_STARTUP          2127
+#define IDC_BTN_CHECK_UPDATE            2128
+#define IDC_BTN_INSTALL_UPDATE          2129
+#define IDC_LBL_UPDATE_STATUS           2130
 
 // Profile Groups (CRITICAL: Added IDC_GRP_THRESHOLDS)
 #define IDC_GRP_MSI                     2200
